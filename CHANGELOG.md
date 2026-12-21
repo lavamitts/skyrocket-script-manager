@@ -94,3 +94,6 @@
 
 ## 1.5.6 - Bump update
 - Bump update
+
+## 1.5.7 - Correct issue in default abbreviation replacement script
+- Correct issue in default abbreviation replacement script

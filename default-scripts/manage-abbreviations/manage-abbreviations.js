@@ -1,127 +1,122 @@
-/**
- * @file Dynamic Multi-Regex Abbreviation Expander
- * @description Automatically wraps occurrences of multiple medical abbreviations
- * with HTML <abbr> tags containing their respective English titles using a TreeWalker.
- */
-
 document.addEventListener("DOMContentLoaded", function () {
   const body = document.body;
+  if (!body) return;
 
-  // Define any number of regex replacement rules here
+  const SKIP_ANCESTOR_SELECTOR = [
+    "SCRIPT",
+    "STYLE",
+    "ABBR",
+    "TEXTAREA",
+    "CODE",
+    "PRE",
+    "KBD",
+    "SAMP",
+    "A",
+    "BUTTON",
+    "INPUT",
+    "SELECT",
+    "OPTION",
+  ].join(",");
+
   const replacementRules = [
     {
-      // Rule 1: DPN, NDP, NPD
-      regex: /\b(DPN|NDP|NPD)(?=[.\s:\)])/g,
+      terms: ["DPN", "NDP", "NPD"],
       title: "Diabetic peripheral neuropathy",
+      caseSensitive: true,
     },
     {
-      // Rule 2: Example of adding another abbreviation (e.g., CKD)
-      regex: /\b(CKD)(?=[.\s:\)])/g,
+      terms: ["CKD"],
       title: "Chronic kidney disease",
+      caseSensitive: true,
     },
-    // Add as many rules as needed here...
   ];
 
-  /**
-   * Helper function to apply multiple regex rules to a text string in a single safe pass.
-   * Prevents overlapping matches and HTML corruption.
-   */
-  function applyReplacementRules(text, rules) {
+  function escapeRegex(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  const compiledRules = replacementRules.map((rule) => {
+    const pattern = rule.terms.map(escapeRegex).join("|");
+    const flags = rule.caseSensitive ? "g" : "gi";
+    return {
+      title: rule.title,
+      regex: new RegExp(`\\b(${pattern})(?=$|[.,;:!?\\)\\]\\}'"\\s])`, flags),
+    };
+  });
+
+  function collectMatches(text) {
     const matches = [];
 
-    // Collect all matches from all rules with their start/end indices
-    rules.forEach((rule) => {
-      // Ensure the regex has the global flag enabled
-      const flags = rule.regex.flags.includes("g") ? rule.regex.flags : rule.regex.flags + "g";
-      const regex = new RegExp(rule.regex.source, flags);
-
+    for (const rule of compiledRules) {
+      rule.regex.lastIndex = 0;
       let match;
-      while ((match = regex.exec(text)) !== null) {
+      while ((match = rule.regex.exec(text)) !== null) {
         matches.push({
           start: match.index,
           end: match.index + match[0].length,
-          replacement: `<abbr title="${rule.title}">${match[0]}</abbr>`,
+          text: match[0],
+          title: rule.title,
         });
       }
-    });
+    }
 
-    if (matches.length === 0) return text;
+    if (matches.length === 0) return [];
 
-    // Sort matches by their starting index
-    matches.sort((a, b) => a.start - b.start);
+    matches.sort((a, b) => a.start - b.start || b.end - a.end);
 
-    // Filter out overlapping matches (prioritizing the first match found)
-    const filteredMatches = [];
+    const nonOverlapping = [];
     let lastEnd = 0;
     for (const m of matches) {
       if (m.start >= lastEnd) {
-        filteredMatches.push(m);
+        nonOverlapping.push(m);
         lastEnd = m.end;
       }
     }
-
-    // Reconstruct the string with replacements
-    let result = "";
-    let currentIndex = 0;
-    for (const m of filteredMatches) {
-      result += text.slice(currentIndex, m.start);
-      result += m.replacement;
-      currentIndex = m.end;
-    }
-    result += text.slice(currentIndex);
-
-    return result;
+    return nonOverlapping;
   }
 
-  // Efficiently navigate the DOM tree looking only for text content
-  const walk = document.createTreeWalker(
-    body,
-    NodeFilter.SHOW_TEXT,
-    {
-      acceptNode: function (node) {
-        const parent = node.parentNode.tagName;
-        // Avoid modifying code, styles, or already processed abbreviation tags
-        if (["SCRIPT", "STYLE", "ABBR", "TEXTAREA"].includes(parent)) {
-          return NodeFilter.FILTER_REJECT;
-        }
-        return NodeFilter.FILTER_ACCEPT;
-      },
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parentEl = node.parentElement;
+      if (!parentEl || !node.nodeValue || !node.nodeValue.trim()) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      if (parentEl.closest(SKIP_ANCESTOR_SELECTOR)) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
     },
-    false,
-  );
+  });
 
-  const nodesToReplace = [];
-  let currentNode;
-
-  // Collect text nodes that match ANY of the rules
-  while ((currentNode = walk.nextNode())) {
-    const hasMatch = replacementRules.some((rule) => {
-      // Reset regex lastIndex just in case
-      rule.regex.lastIndex = 0;
-      return rule.regex.test(currentNode.nodeValue);
-    });
-
-    if (hasMatch) {
-      nodesToReplace.push(currentNode);
-    }
+  const textNodes = [];
+  let current;
+  while ((current = walker.nextNode())) {
+    textNodes.push(current);
   }
 
-  // Process each identified text node and inject the <abbr> elements
-  nodesToReplace.forEach((node) => {
-    const parent = node.parentNode;
+  for (const node of textNodes) {
     const content = node.nodeValue;
+    const matches = collectMatches(content);
+    if (matches.length === 0) continue;
 
-    // Use a span as a temporary container to parse the new HTML string
-    const tempContainer = document.createElement("span");
+    const fragment = document.createDocumentFragment();
+    let cursor = 0;
 
-    // Apply all replacement rules safely
-    tempContainer.innerHTML = applyReplacementRules(content, replacementRules);
-
-    // Move the new nodes from the container back into the actual document
-    while (tempContainer.firstChild) {
-      parent.insertBefore(tempContainer.firstChild, node);
+    for (const m of matches) {
+      if (m.start > cursor) {
+        fragment.appendChild(document.createTextNode(content.slice(cursor, m.start)));
+      }
+      const abbr = document.createElement("abbr");
+      abbr.title = m.title;
+      abbr.textContent = m.text;
+      fragment.appendChild(abbr);
+      cursor = m.end;
     }
-    // Remove the original plain text node
-    parent.removeChild(node);
-  });
+
+    if (cursor < content.length) {
+      fragment.appendChild(document.createTextNode(content.slice(cursor)));
+    }
+
+    node.parentNode.replaceChild(fragment, node);
+  }
 });
